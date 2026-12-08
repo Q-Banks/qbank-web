@@ -1,0 +1,42 @@
+@import "tailwindcss";
+
+/* 1. Force Full Viewport Width on Root and HTML Containers */
+html, 
+body, 
+#root {
+  width: 100vw !important;
+  max-width: 100vw !important;
+  min-height: 100vh;
+  margin: 0 !important;
+  padding: 0 !important;
+  overflow-x: hidden !important;
+  display: block !important;
+}
+
+@font-face {
+  font-family: 'kalpurush';
+  src: local('Kalpurush');
+}
+
+body {
+  font-family: 'kalpurush', 'Noto Sans Bengali', system-ui, sans-serif;
+  background-color: #ffffff;
+}
+
+/* 2. KaTeX Box-Model Overrides */
+.katex,
+.katex *,
+.katex *::before,
+.katex *::after {
+  box-sizing: content-box;
+}
+
+.katex .frac-line {
+  border-bottom-style: solid;
+  border-color: currentColor;
+}
+
+.katex svg {
+  display: inline-block;
+  vertical-align: baseline;
+}
