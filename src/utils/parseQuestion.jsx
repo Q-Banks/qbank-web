@@ -4,8 +4,7 @@ import React from 'react';
 import katex from 'katex';
 import 'katex/dist/katex.min.css';
 
-
-const MATH_RE = /\$\$[\s\S]+?\$\$|\$[^$]+?\$/g;
+const MATH_RE = /\$\$[\s\S]+?\$\$|\$[^$\n]+?\$/g;
 
 function cssFor(names) {
   const s = {};
@@ -25,29 +24,55 @@ function Math_({ src }) {
   const display = src.startsWith('$$');
   const tex = (display ? src.slice(2, -2) : src.slice(1, -1)).trim();
 
+  if (!tex) return null;
+
   let html;
   try {
     html = katex.renderToString(tex, {
       displayMode: display,
-      output: 'mathml',      // browser lays out the math itself
+      output: 'html',
       throwOnError: true,
     });
   } catch {
-    // formula KaTeX can't parse: show the original source text
-    return <span style={{ color: '#c00' }}>{src}</span>;
+    return (
+      <span
+        style={{
+          color: '#c00',
+          overflowWrap: 'anywhere',
+          wordBreak: 'break-word',
+        }}
+      >
+        {src}
+      </span>
+    );
   }
-  return <span dangerouslySetInnerHTML={{ __html: html }} />;
+
+  return (
+    <span
+      style={{
+        display: display ? 'block' : 'inline-block',
+        maxWidth: '100%',
+        overflowX: 'auto',
+        overflowY: 'hidden',
+        verticalAlign: 'middle',
+      }}
+      dangerouslySetInnerHTML={{ __html: html }}
+    />
+  );
 }
 
 function Block({ block }) {
-  const text = block.text ?? '';
-  if (!text.trim()) return null;
+  const rawText = block.text ?? '';
+  if (!rawText.trim()) return null;
+
+  // $\ বা ফাঁকা $ $ এর মতো broken delimiter পরিষ্কার করা
+  const text = rawText.replace(/\$\s*\\\s*\$/g, ' ').replace(/\$\s+\$/g, ' ');
+
   const ranges = block.inlineStyleRanges ?? [];
   const stylesAt = (i) =>
     ranges.filter((r) => i >= r.offset && i < r.offset + r.length).map((r) => r.style);
   const sig = (i) => stylesAt(i).slice().sort().join('|');
 
-  // split into text/math pieces, remembering offsets
   const pieces = [];
   let last = 0;
   for (const m of text.matchAll(MATH_RE)) {
@@ -60,27 +85,61 @@ function Block({ block }) {
   const out = [];
   pieces.forEach((p, pi) => {
     if (p.math) {
-      out.push(<span key={`${pi}m`} style={cssFor(stylesAt(p.start))}><Math_ src={p.src} /></span>);
+      out.push(
+        <span
+          key={`${pi}m`}
+          style={{
+            maxWidth: '100%',
+            overflowWrap: 'anywhere',
+            ...cssFor(stylesAt(p.start)),
+          }}
+        >
+          <Math_ src={p.src} />
+        </span>
+      );
       return;
     }
+
     let segStart = p.start;
     for (let i = p.start + 1; i <= p.end; i++) {
       if (i === p.end || sig(i) !== sig(segStart)) {
         out.push(
-          <span key={`${pi}t${segStart}`} style={{ whiteSpace: 'pre-wrap', ...cssFor(stylesAt(segStart)) }}>
+          <span
+            key={`${pi}t${segStart}`}
+            style={{
+              whiteSpace: 'pre-wrap',
+              overflowWrap: 'anywhere',
+              wordBreak: 'break-word',
+              ...cssFor(stylesAt(segStart)),
+            }}
+          >
             {text.slice(segStart, i)}
-          </span>);
+          </span>
+        );
         segStart = i;
       }
     }
   });
 
-  return <div style={block.data?.['text-align'] ? { textAlign: block.data['text-align'] } : undefined}>{out}</div>;
+  return (
+    <div
+      style={{
+        minWidth: 0,
+        maxWidth: '100%',
+        overflowWrap: 'anywhere',
+        wordBreak: 'break-word',
+        ...(block.data?.['text-align'] ? { textAlign: block.data['text-align'] } : {}),
+      }}
+    >
+      {out}
+    </div>
+  );
 }
 
-// question_text, an option, answer_text ... either a Draft.js object or a plain string
 export function renderDraft(content) {
   if (content == null) return null;
-  if (typeof content === 'string') return <Block block={{ text: content, inlineStyleRanges: [] }} />;
+  if (typeof content === 'string') {
+    return <Block block={{ text: content, inlineStyleRanges: [] }} />;
+  }
   return (content.blocks ?? []).map((b, i) => <Block key={b.key ?? i} block={b} />);
 }
