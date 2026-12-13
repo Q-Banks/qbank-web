@@ -3,15 +3,74 @@ import QuestionCard from './QuestionCard';
 
 const API_BASE = 'http://localhost:3000/api/v1';
 
-export default function TeacherExamBuilder({ selectedQuestions, onBack }) {
+function isCqQuestion(question) {
+  if (!question) return false;
+
+  const rawType =
+    question.q_type ||
+    question.question_type?.name ||
+    question.question_type ||
+    '';
+  const typeStr = String(rawType).toLowerCase();
+  if (typeStr === 'cq' || typeStr.includes('সৃজনশীল')) {
+    return true;
+  }
+
+  const blocks = question.question_text?.blocks;
+  if (Array.isArray(blocks)) {
+    const joined = blocks.map((b) => b?.text || '').join('\n');
+    if (/(?:^|\n)\s*ক[.।)]/m.test(joined) && /(?:^|\n)\s*খ[.।)]/m.test(joined)) {
+      return true;
+    }
+  }
+
+  return false;
+}
+
+function calculateExamMetrics(questions = []) {
+  let mcqCount = 0;
+  let cqCount = 0;
+
+  for (const q of questions) {
+    if (isCqQuestion(q)) {
+      cqCount += 1;
+    } else {
+      mcqCount += 1;
+    }
+  }
+
+  const calculatedMarks = mcqCount * 1 + cqCount * 10;
+  const totalMinutes = mcqCount * 1 + cqCount * 20;
+
+  let formattedTime = `${totalMinutes} মিনিট`;
+  if (totalMinutes >= 60) {
+    const hours = Math.floor(totalMinutes / 60);
+    const mins = totalMinutes % 60;
+    formattedTime = mins > 0 ? `${hours} ঘণ্টা ${mins} মিনিট` : `${hours} ঘণ্টা`;
+  }
+
+  return {
+    mcqCount,
+    cqCount,
+    calculatedMarks,
+    totalMinutes,
+    formattedTime,
+  };
+}
+
+export default function TeacherExamBuilder({ selectedQuestions = [], onBack }) {
+  const initialMetrics = calculateExamMetrics(selectedQuestions);
+
   const [examTitle, setExamTitle] = useState('এইচএসসি বিশেষ মূল্যায়ন পরীক্ষা');
-  const [examTime, setExamTime] = useState('৩০ মিনিট');
-  const [totalMarks, setTotalMarks] = useState(selectedQuestions.length);
+  const [examTime, setExamTime] = useState(initialMetrics.formattedTime);
+  const [totalMarks, setTotalMarks] = useState(initialMetrics.calculatedMarks);
   const [publicUrl, setPublicUrl] = useState('');
   const [isCreating, setIsCreating] = useState(false);
-  const [showAnswerMode, setShowAnswerMode] = useState(false);
+  const [showAnswerMode, setShowAnswerMode] = useState(true);
+  const [loadingAnswers, setLoadingAnswers] = useState(false);
+  const [answerSyncNote, setAnswerSyncNote] = useState('');
 
-  // 🟢 PDF states
+  // PDF states
   const [pdfLoading, setPdfLoading] = useState(false); // 'paper-preview' | 'paper-download' | 'key-preview' | 'key-download' | false
   const [pdfUrl, setPdfUrl] = useState(null);
   const [pdfKind, setPdfKind] = useState('paper'); // 'paper' | 'key'
@@ -26,6 +85,86 @@ export default function TeacherExamBuilder({ selectedQuestions, onBack }) {
     });
     return initial;
   });
+
+  // নির্বাচিত প্রশ্ন বদলালে MCQ (1 mark, 1 min) ও CQ (10 marks, 20 min) অনুযায়ী মান ও সময় আপডেট
+  useEffect(() => {
+    const metrics = calculateExamMetrics(selectedQuestions);
+    setTotalMarks(metrics.calculatedMarks);
+    setExamTime(metrics.formattedTime);
+  }, [selectedQuestions]);
+
+  // নির্বাচিত প্রশ্নগুলোর ID দিয়ে ব্যাকএন্ড থেকে সঠিক উত্তর এনে বসানো
+  useEffect(() => {
+    const ids = selectedQuestions
+      .map((q) => q.question_id || q.id)
+      .filter(Boolean);
+
+    if (ids.length === 0) {
+      setAnswersMap({});
+      setAnswerSyncNote('');
+      return;
+    }
+
+    let isCancelled = false;
+
+    const fetchSavedAnswers = async () => {
+      setLoadingAnswers(true);
+      setAnswerSyncNote('');
+
+      try {
+        const token = localStorage.getItem('token');
+        const res = await fetch(`${API_BASE}/questions/batch-answers`, {
+          method: 'POST',
+          headers: {
+            'Content-Type': 'application/json',
+            Authorization: token ? `Bearer ${token}` : '',
+          },
+          body: JSON.stringify({ questionIds: ids }),
+        });
+
+        const data = await res.json();
+        if (isCancelled) return;
+
+        setAnswersMap((prev) => {
+          const next = {};
+          let matched = 0;
+
+          ids.forEach((id) => {
+            const dbAns = data?.answersMap?.[id];
+            if (Number.isInteger(dbAns) && dbAns >= 0 && dbAns <= 3) {
+              next[id] = dbAns;
+              matched += 1;
+            } else {
+              next[id] = Number.isInteger(prev[id]) ? prev[id] : 0;
+            }
+          });
+
+          setAnswerSyncNote(
+            res.ok && data?.ok
+              ? `${matched}/${ids.length} টি প্রশ্নের সঠিক উত্তর ডাটাবেজ থেকে বসেছে`
+              : 'ডাটাবেজ থেকে উত্তর আনা যায়নি, ডিফল্ট/ম্যানুয়াল উত্তর সক্রিয়'
+          );
+
+          return next;
+        });
+      } catch (err) {
+        console.error('BATCH ANSWERS ERROR:', err);
+        if (!isCancelled) {
+          setAnswerSyncNote('উত্তর লোড করতে সমস্যা হয়েছে');
+        }
+      } finally {
+        if (!isCancelled) {
+          setLoadingAnswers(false);
+        }
+      }
+    };
+
+    fetchSavedAnswers();
+
+    return () => {
+      isCancelled = true;
+    };
+  }, [selectedQuestions]);
 
   const handleOptionSelect = (qId, optionIdx) => {
     setAnswersMap((prev) => ({ ...prev, [qId]: optionIdx }));
@@ -43,7 +182,7 @@ export default function TeacherExamBuilder({ selectedQuestions, onBack }) {
     const token = localStorage.getItem('token');
     const questionIds = selectedQuestions.map((q) => q.question_id || q.id);
 
-    const res = await fetch(`http://localhost:3000/api/v1/teacher/exam-pdf`, {
+    const res = await fetch(`${API_BASE}/teacher/exam-pdf`, {
       method: 'POST',
       headers: {
         'Content-Type': 'application/json',
@@ -136,7 +275,7 @@ export default function TeacherExamBuilder({ selectedQuestions, onBack }) {
         body: JSON.stringify({
           title: examTitle,
           time: examTime,
-          marks: totalMarks,
+          marks: Number(totalMarks) || 0,
           questionsWithAnswers,
         }),
       });
@@ -154,6 +293,8 @@ export default function TeacherExamBuilder({ selectedQuestions, onBack }) {
       console.error(err);
     }
   };
+
+  const metrics = calculateExamMetrics(selectedQuestions);
 
   const Spinner = () => (
     <span className="inline-block w-3 h-3 border-2 border-current border-t-transparent rounded-full animate-spin" />
@@ -186,7 +327,7 @@ export default function TeacherExamBuilder({ selectedQuestions, onBack }) {
       <div className="max-w-5xl mx-auto space-y-6 print-container">
         {/* Controls Panel */}
         <div className="bg-white p-6 rounded-3xl border border-slate-200/80 shadow-md space-y-4 no-print">
-          <div className="flex items-center justify-between border-b border-slate-100 pb-3">
+          <div className="flex flex-wrap items-center justify-between gap-2 border-b border-slate-100 pb-3">
             <button
               type="button"
               onClick={onBack}
@@ -194,14 +335,30 @@ export default function TeacherExamBuilder({ selectedQuestions, onBack }) {
             >
               ← প্রশ্ন নির্বাচনে ফিরে যান
             </button>
-            <span className="text-xs font-black bg-emerald-100 text-emerald-800 px-3 py-1 rounded-full">
-              নির্বাচিত প্রশ্ন: {selectedQuestions.length} টি
-            </span>
+
+            <div className="flex flex-wrap items-center gap-2">
+              {loadingAnswers ? (
+                <span className="text-xs font-bold bg-amber-50 text-amber-800 border border-amber-200 px-3 py-1 rounded-full">
+                  সঠিক উত্তর মিলছে...
+                </span>
+              ) : (
+                answerSyncNote && (
+                  <span className="text-xs font-bold bg-slate-100 text-slate-700 px-3 py-1 rounded-full">
+                    {answerSyncNote}
+                  </span>
+                )
+              )}
+              <span className="text-xs font-black bg-emerald-100 text-emerald-800 px-3 py-1 rounded-full">
+                MCQ: {metrics.mcqCount} (১ মান/প্রশ্ন) | CQ: {metrics.cqCount} (১০ মান/প্রশ্ন)
+              </span>
+            </div>
           </div>
 
           <div className="grid grid-cols-1 sm:grid-cols-3 gap-4">
             <div className="sm:col-span-2">
-              <label className="block text-xs font-bold text-slate-700 uppercase mb-1">পরীক্ষার নাম (Header Title)</label>
+              <label className="block text-xs font-bold text-slate-700 uppercase mb-1">
+                পরীক্ষার নাম (Header Title)
+              </label>
               <input
                 type="text"
                 value={examTitle}
@@ -211,13 +368,15 @@ export default function TeacherExamBuilder({ selectedQuestions, onBack }) {
               />
             </div>
             <div>
-              <label className="block text-xs font-bold text-slate-700 uppercase mb-1">সময় ও মান</label>
+              <label className="block text-xs font-bold text-slate-700 uppercase mb-1">
+                সময় ও মান (নিয়ম অনুযায়ী স্বয়ংক্রিয়)
+              </label>
               <div className="flex space-x-2">
                 <input
                   type="text"
                   value={examTime}
                   onChange={(e) => setExamTime(e.target.value)}
-                  placeholder="৩০ মিনিট"
+                  placeholder="সময়"
                   className="w-1/2 p-2.5 bg-slate-50 border border-slate-200 rounded-xl text-xs font-bold"
                 />
                 <input
@@ -228,6 +387,9 @@ export default function TeacherExamBuilder({ selectedQuestions, onBack }) {
                   className="w-1/2 p-2.5 bg-slate-50 border border-slate-200 rounded-xl text-xs font-bold"
                 />
               </div>
+              <p className="mt-1 text-[11px] font-semibold text-slate-500">
+                হিসাব: ({metrics.mcqCount}×১ + {metrics.cqCount}×১০) = {metrics.calculatedMarks} মান | ({metrics.mcqCount}×১ + {metrics.cqCount}×২০) = {metrics.totalMinutes} মিনিট
+              </p>
             </div>
           </div>
 
@@ -242,7 +404,7 @@ export default function TeacherExamBuilder({ selectedQuestions, onBack }) {
                   : 'bg-emerald-50 text-emerald-800 border border-emerald-200 hover:bg-emerald-100'
               }`}
             >
-              <span>{showAnswerMode ? '✓ উত্তর চিহ্নিতকরণ সম্পন্ন' : '✏️ সঠিক উত্তর নির্বাচন মোড অন করুন'}</span>
+              <span>{showAnswerMode ? '✓ উত্তর চিহ্নিতকরণ সক্রিয়' : '✏️ সঠিক উত্তর নির্বাচন মোড অন করুন'}</span>
             </button>
 
             <button
@@ -255,7 +417,7 @@ export default function TeacherExamBuilder({ selectedQuestions, onBack }) {
             </button>
           </div>
 
-          {/* 📄 PDF Section */}
+          {/* PDF Section */}
           <div className="grid grid-cols-1 sm:grid-cols-2 gap-3 pt-2 border-t border-slate-100">
             <div className="p-3 rounded-2xl border border-slate-200 bg-slate-50 space-y-2">
               <p className="text-xs font-black text-slate-700">📄 প্রশ্নপত্র (PDF)</p>
@@ -341,7 +503,14 @@ export default function TeacherExamBuilder({ selectedQuestions, onBack }) {
             <h1 className="text-2xl font-black text-slate-900">{examTitle || 'পরীক্ষার প্রশ্নপত্র'}</h1>
             <div className="flex items-center justify-between text-xs font-bold text-slate-600 mt-2 px-2">
               <span>সময়: {examTime}</span>
-              <span>বিষয়: বহুনির্বাচনী প্রশ্নপত্র</span>
+              <span>
+                বিষয়:{' '}
+                {metrics.cqCount > 0 && metrics.mcqCount > 0
+                  ? 'বহুনির্বাচনী ও সৃজনশীল প্রশ্নপত্র'
+                  : metrics.cqCount > 0
+                    ? 'সৃজনশীল প্রশ্নপত্র'
+                    : 'বহুনির্বাচনী প্রশ্নপত্র'}
+              </span>
               <span>পূর্ণমান: {totalMarks}</span>
             </div>
           </div>
@@ -365,7 +534,7 @@ export default function TeacherExamBuilder({ selectedQuestions, onBack }) {
         </div>
       </div>
 
-      {/* 🟢 PDF Preview Modal */}
+      {/* PDF Preview Modal */}
       {previewOpen && pdfUrl && (
         <div
           className="fixed inset-0 z-50 bg-slate-900/70 backdrop-blur-sm flex items-center justify-center p-3 sm:p-6 no-print"
@@ -403,3 +572,11 @@ export default function TeacherExamBuilder({ selectedQuestions, onBack }) {
     </div>
   );
 }
+// [cite: 1, 2, 4]
+
+// ### কী কী যুক্ত ও ঠিক করা হলো
+// * **MCQ ও CQ-এর মান ও সময়:** প্রতিটি MCQ-এর জন্য `১` নম্বর ও `১` মিনিট, এবং প্রতিটি CQ-এর জন্য `১০` নম্বর ও `২০` মিনিট ধরে স্বয়ংক্রিয়ভাবে `totalMarks` ও `examTime` হিসাব করে সেট করা হয়েছে (৬০ মিনিট বা তার বেশি হলে ঘণ্টা ও মিনিটে সুন্দরভাবে দেখায়)।
+// * **ব্যাকএন্ড ID ভিত্তিক উত্তর:** `selectedQuestions` থেকে ID সংগ্রহ করে `/api/v1/questions/batch-answers` থেকে সংরক্ষিত সঠিক উত্তর এনে অটোমেটিক সিলেক্ট করে দেয়।
+// * **পুরোনো ফিচার অক্ষুণ্ণ:** PDF প্রিভিউ/ডাউনলোড, Answer Key প্রিভিউ/ডাউনলোড, ম্যানুয়াল উত্তর পরিবর্তন ও পাবলিক এক্সাম লিংক তৈরির সব ফ্লো আগের মতোই রাখা হয়েছে।
+
+// এই কোডটি বসিয়ে কিছু MCQ এবং CQ একসাথে বা আলাদাভাবে সিলেক্ট করে দেখো—পূর্ণমান ও সময় ঠিকমতো হিসাব হচ্ছে কি না।
